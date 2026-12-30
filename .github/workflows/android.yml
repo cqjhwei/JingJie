@@ -1,21 +1,62 @@
-name: Import verified sources
-on: push
+name: Android
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: jingjie-main
+  cancel-in-progress: false
+
 jobs:
-  import:
-    if: github.repository == 'cqjhwei/JingJie' && github.actor == 'cqjhwei' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+  release:
+    if: github.repository == 'cqjhwei/JingJie' && github.actor == 'cqjhwei' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: |
-          echo '7e49520ac935189bad49158aeee8b06b3b7855240a11989162fb2de6b4236858  source-import.zip' | sha256sum -c -
-          unzip -q source-import.zip
-          git rm source-import.zip
-          chmod +x build.sh scripts/*.sh
-          git add .gitignore AndroidManifest.xml README.md build.sh dependencies.lock src res scripts tests art docs
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m '导入净界 6.7 源码、矢量图标和重启恢复测试'
-          git push origin HEAD:main
+        with:
+          persist-credentials: false
+      - name: Android SDK and Java 21
+        shell: bash
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.1/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;35.0.1'
+          fi
+      - name: Build and test
+        run: |
+          bash build.sh
+          bash scripts/test-android.sh
+      - name: Check version and download previous signed APK
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/plan.sh
+      - name: Sign and verify update identity
+        if: steps.plan.outputs.publish == 'true'
+        shell: bash
+        env:
+          JJ_KEYSTORE_BASE64: ${{ secrets.JJ_KEYSTORE_BASE64 }}
+          JJ_KEY_PASSWORD: ${{ secrets.JJ_KEY_PASSWORD }}
+        run: |
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/jingjie.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$JJ_KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset JJ_KEYSTORE_BASE64
+          bash scripts/sign.sh "$key" "$PRIOR"
+      - name: Publish APK, source and checksums
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git archive --prefix=JingJie/ --format=zip -o "out/JingJie-$VERSION-Source.zip" HEAD
+          (cd out && sha256sum "JingJie-$VERSION-arm64.apk" "JingJie-$VERSION-Source.zip" > SHA256SUMS.txt)
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "净界 $VERSION" \
+            --notes-file "docs/v$VERSION.md" "out/JingJie-$VERSION-arm64.apk" \
+            "out/JingJie-$VERSION-Source.zip" out/SHA256SUMS.txt
