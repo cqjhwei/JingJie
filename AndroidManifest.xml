@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.az.skipad"
+    android:versionCode="48"
+    android:versionName="6.7">
+
+    <uses-sdk
+        android:minSdkVersion="26"
+        android:targetSdkVersion="34" />
+
+    <!-- 震动：跳过成功时短震提醒 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 系统广告清理（本机手动配对）：INTERNET 只用于连接本机无线调试
+         （127.0.0.1 的 adbd），不访问外网；ACCESS_NETWORK_STATE /
+         CHANGE_WIFI_MULTICAST_STATE 用于 mDNS 发现本机无线调试端口 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- v4.7 保活向导：一键申请电池优化豁免（系统弹窗，用户确认） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- v4.7 可选前台保活服务（默认关）：常驻低调通知换进程优先级，
+         降低被后台清理杀掉连带关无障碍的概率。specialUse 类型：
+         无障碍自愈保活，无对应标准类型 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- v4.7 前台保活常驻通知（仅用户打开保活开关时申请） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- v5.0 存储清理：扫描残留安装包/大文件/空文件夹/缩略图缓存，
+         需用户在系统设置手动授予「所有文件访问」；只列清单，
+         勾选确认才删，照片/视频/文档目录默认排除 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- v5.0 应用占用/缓存排行：需用户在系统设置手动授予
+         「使用情况访问」，只读 StorageStats 统计 -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- v5.0 应用占用排行需枚举已安装应用（侧载自用工具） -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:allowBackup="false"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".SkipAdService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+        </receiver>
+        <service android:name=".BootCheckJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
+        <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="com.az.skipad.shizuku"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" android:exported="true"
+            android:enabled="true" android:multiprocess="false" />
+        <!-- v4.7 前台保活服务（可选，默认关，见 KeepAliveService） -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="accessibility keep-alive self-heal for ad skipping" />
+        </service>
+
+        <!-- 快照文件分享：自研最小 FileProvider（项目无 AndroidX），
+             不导出，分享时临时授权接收方读取，不需要新权限 -->
+        <provider
+            android:name=".MiniFileProvider"
+            android:authorities="com.az.skipad.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+    </application>
+</manifest>

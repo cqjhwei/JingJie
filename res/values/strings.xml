@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">净界</string>
+    <string name="accessibility_description">在本机识别并点击开屏广告的跳过按钮。手动清理系统广告时，读取和操作你选中的设置项。诊断快照默认关闭。安装、配对与安全确认均由你操作。</string>
+</resources>
