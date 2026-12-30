@@ -1,0 +1,21 @@
+name: Import verified sources
+on: push
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.repository == 'cqjhwei/JingJie' && github.actor == 'cqjhwei' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: |
+          echo '7e49520ac935189bad49158aeee8b06b3b7855240a11989162fb2de6b4236858  source-import.zip' | sha256sum -c -
+          unzip -q source-import.zip
+          git rm source-import.zip
+          chmod +x build.sh scripts/*.sh
+          git add .gitignore AndroidManifest.xml README.md build.sh dependencies.lock src res scripts tests art docs
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m '导入净界 6.7 源码、矢量图标和重启恢复测试'
+          git push origin HEAD:main
