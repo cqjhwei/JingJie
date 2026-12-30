@@ -22,17 +22,17 @@ identity() {
 meta(){
   sed -n "1s/.* $1='\([^']*\)'.*/\1/p" "$2"
 }
-baseline=47
+baseline=49
 if [[ -n "${2:-}" ]]; then
   identity "$2" build/previous.txt
   baseline=$(meta versionCode build/previous.txt.pkg)
-  [[ $baseline =~ ^[0-9]+$ && $baseline -ge 47 ]]
+  [[ $baseline =~ ^[0-9]+$ && $baseline -ge 48 ]]
 fi
 unsigned=out/JingJie-unsigned.apk
 "$BT/aapt2" dump badging "$unsigned" > build/unsigned.txt
 code=$(meta versionCode build/unsigned.txt)
 version=$(meta versionName build/unsigned.txt)
-[[ $version =~ ^[0-9]+(\.[0-9]+){1,2}$ && $code =~ ^[0-9]+$ && $code -gt $baseline ]]
+[[ $version =~ ^[0-9]+(\.[0-9]+){1,2}$ && $code =~ ^[0-9]+$ && $code -gt 49 && $code -gt $baseline ]]
 target="out/JingJie-$version-arm64.apk"
 rm -f "$target"
 temp=$(mktemp -d)

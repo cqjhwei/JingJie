@@ -19,8 +19,8 @@ if [[ -s build/releases.txt ]]; then
   previous="build/previous.apk"
   gh release download "$tag" --pattern "JingJie-${tag#v}-arm64.apk" --output "$previous"
 else
-  # Only 6.7 may start from the audited 6.6 baseline in scripts/sign.sh.
-  [[ "$v" == '6.7' ]]
+  # Only 6.9 may start from the audited 6.8 baseline in scripts/sign.sh.
+  [[ "$v" == '6.9' ]]
 fi
 echo "PRIOR=$previous" >> "$GITHUB_ENV"
 echo "VERSION=$v" >> "$GITHUB_ENV"
