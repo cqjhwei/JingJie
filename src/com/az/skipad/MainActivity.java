@@ -351,7 +351,6 @@ public class MainActivity extends Activity {
         final android.content.Context appCtx=getApplicationContext();
         KeepAlive.noteLaunch(appCtx);
         KeepAlive.observe(appCtx);
-        ClockSeconds.registerObserver(appCtx);
         if (Prefs.isKeepAliveForeground(this)) KeepAlive.syncForegroundService(this);
         new Thread(() -> ClockSeconds.ensureRestored(appCtx,"打开主界面"),"jingjie-clock").start();
 
@@ -413,7 +412,7 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(openAccessibility);
-        root.addView(small("请先在系统中开启净界无障碍，再到「设置」检查重启恢复。"));
+        root.addView(small("首次使用请在系统中开启净界无障碍。已启用重启恢复时，首次解锁后自动检查。"));
         Button setup=button("重启恢复与权限检查");
         setup.setOnClickListener(v->selectTab(4));
         root.addView(setup);
@@ -453,13 +452,14 @@ public class MainActivity extends Activity {
                 Prefs.get(MainActivity.this).edit()
                         .putBoolean(Prefs.KEY_ENABLED, checked).apply();
                 if(!checked) KeepAlive.cancelRecovery(MainActivity.this);
+                KeepAliveService.refresh(MainActivity.this);
             }
         });
         root.addView(master);
 
         Switch wechatAlipay = new Switch(this);
         styleSwitch(wechatAlipay);
-        wechatAlipay.setText("微信 / 支付宝内也生效（默认关）");
+        wechatAlipay.setText("微信 / 支付宝仅处理独立广告开屏（默认关）");
         wechatAlipay.setTextSize(16);
         wechatAlipay.setChecked(Prefs.isWechatAlipayEnabled(this));
         wechatAlipay.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -473,7 +473,7 @@ public class MainActivity extends Activity {
 
         Switch strongMode = new Switch(this);
         styleSwitch(strongMode);
-        strongMode.setText("强力模式：认「广告」标签点跳过位置（酷狗这类）");
+        strongMode.setText("强力模式 · 识别带广告标识的图片按钮");
         strongMode.setTextSize(16);
         strongMode.setChecked(Prefs.isStrongModeEnabled(this));
         strongMode.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -485,16 +485,13 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(strongMode);
-        root.addView(small("有些 App 的跳过按钮是图片画的、读不到文字（如酷狗音乐、爱奇艺、"
-                + "芒果TV、腾讯视频）。强力模式靠广告上的「广告」标签触发："
-                + "开屏前 10 秒内看到标签才点右上角跳过位置，点位压着搜索/发布等"
-                + "功能图标时不点；浏览中、进首页后一律不做坐标点击。"
-                + "某个 App 若乱跳，可在下方「应用管理」单独关掉它。"
-                + "1.8 首次运行会强制开一次，之后可手动关。"));
+        root.addView(small("开屏出现明确的跳过按钮时立即处理。强力模式还会核对图片按钮的广告标识和页面。"
+                + "滑动、点按或切换窗口时停止本轮检测，不按固定位置点击。微信首页、聊天和支付页不操作。"
+                + "可在「应用管理」单独关闭某个应用。"));
 
         Switch feedback = new Switch(this);
         styleSwitch(feedback);
-        feedback.setText("跳过成功时提示（震动+小字）");
+        feedback.setText("点击跳过时提示（震动+小字）");
         feedback.setTextSize(16);
         feedback.setChecked(Prefs.isFeedbackEnabled(this));
         feedback.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -871,12 +868,10 @@ public class MainActivity extends Activity {
         root.addView(section("小工具"));
         clockSecondsSwitch = new Switch(this);
         styleSwitch(clockSecondsSwitch);
-        clockSecondsSwitch.setText("状态栏时钟显示秒");
+        clockSecondsSwitch.setText("状态栏显示秒数并在重启后恢复");
         clockSecondsSwitch.setTextSize(16);
-        // 初始状态：期望状态开或系统当前值为 1 都显示开（系统值
-        // 被重启重置时 onCreate 已尝试直写恢复，期望状态才是准绳）
-        clockSecondsSwitch.setChecked(Prefs.isClockSecondsEnabled(this)
-                || currentClockSecondsSetting());
+        // 开关只反映用户是否授权净界管理。真实系统值单独显示。
+        clockSecondsSwitch.setChecked(Prefs.isClockSecondsEnabled(this));
         clockSecondsSwitch.setOnCheckedChangeListener(
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override
@@ -887,7 +882,7 @@ public class MainActivity extends Activity {
                     }
                 });
         root.addView(clockSecondsSwitch);
-        root.addView(small("显示秒数取决于系统支持。重启恢复需要直写权限。"));
+        root.addView(small("授权后首次解锁即恢复，约 30 秒、90 秒复查，之后由系统定期复查。需要直写权限和系统支持，独立于自动跳过开关。"));
         root.addView(section("ColorOS 保活向导"));
         root.addView(body("首次设置请先在系统中开启净界无障碍，确认下方显示已绑定，再开启重启恢复。如已有直写权限，不必重新配对。"));
         keepAliveStatusText = body("");
@@ -895,7 +890,7 @@ public class MainActivity extends Activity {
         Button checks=button("查看最近一次开机记录");
         checks.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("最近一次开机记录")
                 .setMessage(KeepAlive.history(this)+"\n\n当前状态\n"+KeepAlive.state(this).detail()
-                +"\n\n首次解锁后立即检查，约 30 秒、90 秒复查。系统可能延迟执行。")
+                +"\n\n首次解锁后检查，约 30 秒和 90 秒复查。显示「已绑定」才表示无障碍已连接。")
                 .setPositiveButton("知道了",null).show());
         root.addView(checks);
         directGrantButton=primaryButton("授权并核验 WRITE_SECURE_SETTINGS");
@@ -917,7 +912,7 @@ public class MainActivity extends Activity {
 
         Switch autoRestore = new Switch(this);
         styleSwitch(autoRestore);
-        autoRestore.setText("重启后恢复已授权的净界无障碍");
+        autoRestore.setText("开机自动恢复已授权的净界无障碍");
         autoRestore.setTextSize(16);
         autoRestore.setChecked(Prefs.isAutoRestoreAccessibility(this));
         autoRestore.setOnCheckedChangeListener(
@@ -937,7 +932,7 @@ public class MainActivity extends Activity {
                     }
                 });
         root.addView(autoRestore);
-        root.addView(small("仅在开机后短时间内恢复净界。若需打开系统无障碍总开关，名单内其他服务也可能恢复。检测到关闭会暂停恢复。要停用净界，请先关闭本开关。"));
+        root.addView(small("首次解锁后自动检查，无需打开净界。仅在开机时恢复已授权的服务，打开总开关可能同时启用名单内其他服务。要停用，请先关本开关。"));
         root.addView(body("② 在设置中搜索「自启动」，允许净界自启动，并在应用详情的耗电管理中允许后台运行。被强行停止或禁止自启动时可能收不到开机广播。"));
         Button appDetails = button("打开应用详情（自启动 / 电池 / 受限制的设置）");
         appDetails.setOnClickListener(new View.OnClickListener() {
@@ -1005,13 +1000,13 @@ public class MainActivity extends Activity {
                 });
         root.addView(recentsDone);
 
-        root.addView(body("⑤ 前台保活服务（可选）：常驻一条低调通知，"
-                + "进程优先级更高、更不易被杀；代价是通知栏多一条。"
-                + "配齐①-④后仍被杀再开。"));
+        root.addView(body("⑤ 按你的选择，开机或覆盖更新后自动启动前台监测，"
+                + "通过常驻通知显示状态，可随时停止监测。"
+                + "无障碍绑定情况请看上方开机记录。"));
         Switch foreground = new Switch(this);
         foregroundSwitch=foreground;
         styleSwitch(foreground);
-        foreground.setText("前台保活服务（常驻通知，默认关）");
+        foreground.setText("开机启动前台监测（常驻通知）");
         foreground.setTextSize(16);
         foreground.setChecked(Prefs.isKeepAliveForeground(this));
         foreground.setOnCheckedChangeListener(
@@ -2678,11 +2673,14 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
         operationStageText.setText(prefix + stage);
 
         if (pairCodeInput != null) pairCodeInput.setEnabled(!busy);
-        // v4.6 时钟秒开关有直写权限时不占 shell 通道，清理执行中
-        // 也能拨；没权限要走配对通道时才随忙碌状态禁用。
+        // 避免并发切换。后台操作结束时同步实际保存的选择，包括异常退出。
         if (clockSecondsSwitch != null) {
-            clockSecondsSwitch.setEnabled(!busy
-                    || ClockSeconds.hasDirectWritePermission(this));
+            clockSecondsSwitch.setEnabled(!busy);
+            if(!busy && clockSecondsSwitch.isChecked()!=Prefs.isClockSecondsEnabled(this)){
+                suppressClockSecondsCallback=true;
+                clockSecondsSwitch.setChecked(Prefs.isClockSecondsEnabled(this));
+                suppressClockSecondsCallback=false;
+            }
         }
         updateOperationButton(pairButton, "使用本机配对码",
                 busy, label, "配对");
@@ -2801,17 +2799,6 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
         }, "jingjie-cleanup").start();
     }
 
-    /** 系统当前 clock_seconds 值；读不到时退回本地期望状态。 */
-    private boolean currentClockSecondsSetting() {
-        try {
-            return Settings.Secure.getInt(getContentResolver(),
-                    "clock_seconds", Prefs.isClockSecondsEnabled(this) ? 1 : 0) == 1;
-        } catch (Exception e) {
-            return Prefs.isClockSecondsEnabled(this);
-        }
-    }
-
-    /** 程序化把时钟秒开关拨回指定状态，不触发切换逻辑。 */
     private void revertClockSecondsSwitch(final boolean checked) {
         uiHandler.post(new Runnable() {
             @Override
@@ -2824,35 +2811,25 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
         });
     }
 
-    /**
-     * 状态栏时钟显示秒开关（4.5，4.6 改直写优先）：已单独授权
-     * WRITE_SECURE_SETTINGS 时直接 Settings.Secure.putInt 写
-     * clock_seconds 并读回验证，秒开秒关、不依赖配对；直写
-     * 不可用（没权限/失败）才退回已配对的无线调试 shell 通道
-     * （须另行确认直写权限）。一致才持久化；未配对/
-     * 通道忙/写入或读回不一致都把开关拨回原状态并明确提示，
-     * 不假装生效。
-     */
+    /** 开启须核验系统值，关闭则立即停止恢复。无线调试只用于用户发起的操作。 */
     private void onClockSecondsToggled(final boolean checked) {
-        final boolean previous = Prefs.isClockSecondsEnabled(this);
-        if (ClockSeconds.writeDirect(this, checked)) {
-            Prefs.setClockSecondsEnabled(this, checked);
-            appendCleanupLog("状态栏时钟显示秒已" + (checked ? "开启" : "关闭")
-                    + "（直写 clock_seconds=" + (checked ? 1 : 0)
-                    + "，读回验证一致，无需配对；重启自动恢复）。"
-                    + "若状态栏没立即刷新，锁屏再解锁看。");
-            Toast.makeText(this, checked
-                            ? "状态栏时钟秒已开启，没刷新就锁屏再解锁"
-                            : "状态栏时钟秒已关闭",
-                    Toast.LENGTH_LONG).show();
+        final boolean previous = checked && Prefs.isClockSecondsEnabled(this); // 关闭后即使系统值写入失败也不恢复托管
+        if (ClockSeconds.userToggle(this, checked)) {
+            String message=checked ? (ClockSeconds.hasDirectWritePermission(this)
+                ? "已开启秒数和重启恢复" : "系统秒数已开，重启恢复需授予直写权限")
+                : "已关闭秒数和自动恢复";
+            appendCleanupLog(message);
+            toast(message);
+            refreshStatus();
             return;
         }
         if (!Prefs.isAdbPaired(this)) {
             revertClockSecondsSwitch(previous);
-            Toast.makeText(this,
-                    "还没配对：请先到「清理」页完成无线调试配对，再开这个开关",
-                    Toast.LENGTH_LONG).show();
-            appendCleanupLog("状态栏时钟显示秒：未配对，未执行（请先完成无线调试配对）。");
+            String message=checked ? "请先在保活向导授予直写权限，再开启秒数"
+                : "已停止自动恢复。缺少权限或系统未确认关闭，请检查系统秒数";
+            toast(message);
+            appendCleanupLog(message);
+            refreshStatus();
             return;
         }
         if (OperationState.isBusy()) {
@@ -2889,14 +2866,14 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
                 appendCleanupLog("状态栏时钟显示秒读回验证：clock_seconds="
                         + (readBack.isEmpty() ? "（空）" : readBack)
                         + "，期望 " + value + "。");
-                if (!get.completed || !String.valueOf(value).equals(readBack)) {
+                if (!get.ok() || !String.valueOf(value).equals(readBack)) {
                     OperationState.updateStage("读回不一致（读到 "
                             + (readBack.isEmpty() ? "空" : readBack)
-                            + "），未生效，开关已拨回");
+                            + "），系统状态未确认");
                     revertClockSecondsSwitch(previous);
                     return false;
                 }
-                Prefs.setClockSecondsEnabled(MainActivity.this, checked);
+                if(checked)ClockSeconds.confirmEnabled(MainActivity.this);
                 OperationState.updateProgress(100, checked
                         ? "已开启。重启恢复需单独授权直写权限。"
                         : "已关闭：状态栏恢复时:分；若没刷新，锁屏再解锁");
@@ -3355,7 +3332,7 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
     private void grantFromSettings(){
-        if(ClockSeconds.hasDirectWritePermission(this)){refreshStatus();return;}
+        if(ClockSeconds.hasDirectWritePermission(this)){ClockSeconds.ensureRestored(this,"核验授权");refreshStatus();return;}
         if(Transport.setting(this,"adb_wifi_enabled")==0){
             openSettings(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),"请手动开启无线调试，再返回授权。已有配对可先连接测试。");
             return;
@@ -3367,6 +3344,7 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
         }
         runCleanupTask("直写授权",()->{
             boolean ok=AdbManager.get(this).requestDirectWrite() && ClockSeconds.hasDirectWritePermission(this);
+            if(ok)ClockSeconds.ensureRestored(this,"直写授权后");
             OperationState.updateProgress(100,ok?"已核验直写权限，服务绑定单独检查":"授权未确认，请查看清理日志");
             return ok;
         });
@@ -3437,7 +3415,7 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
                             .append(" · 广告标签 ").append(p[5])
                             .append(" · 跳过候选 ").append(p[6])
                             .append(" · 强力点 ").append(p[7])
-                            .append(" · 盲点 ").append(p[8])
+                            .append("0".equals(p[8]) ? "" : " · 旧版盲点 " + p[8])
                             .append(" · ").append(p[9])
                             .append("\n点击路径：").append(p[10]);
                 } else if (p.length == 10) {
@@ -3449,7 +3427,7 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
                             .append(" · 广告标签 ").append(p[5])
                             .append(" · 跳过候选 ").append(p[6])
                             .append(" · 强力点 ").append(p[7])
-                            .append(" · 盲点 ").append(p[8])
+                            .append("0".equals(p[8]) ? "" : " · 旧版盲点 " + p[8])
                             .append(" · ").append(p[9]);
                 } else if (p.length == 9) {
                     // v1.8 旧格式（无 Activity 字段）
@@ -3481,7 +3459,7 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
 
     private void refreshLog() {
         // 最近一次检测状态：打开任何 App 后回来就能看到服务有没有在跑、
-        // 检测结果是什么（已跳过 / 已点右上角 / 未找到跳过按钮）。
+        // 展示最近检测结果。
         String detect = Prefs.getLastDetect(this);
         if (detect.isEmpty()) {
             detectText.setText("最近检测：暂无（打开一个 App 后再回来看）");

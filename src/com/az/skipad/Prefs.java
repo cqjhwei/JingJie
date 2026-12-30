@@ -13,7 +13,7 @@ final class Prefs {
     static final String FILE = "skipad";
     static final String KEY_ENABLED = "enabled";           // 主开关
     static final String KEY_WECHAT_ALIPAY = "wechat_alipay"; // 微信/支付宝内也生效
-    static final String KEY_STRONG_MODE = "strong_mode";   // 强力模式：找不到「跳过」时点右上角，v1.4 起默认开
+    static final String KEY_STRONG_MODE = "strong_mode";   // 强力模式：仅允许复核过的广告专属图片按钮
     static final String KEY_FEEDBACK = "feedback";         // 跳过成功时提示（震动+小字），默认开
     static final String KEY_SKIP_COUNT = "skip_count";     // 累计跳过次数
     static final String KEY_LOG = "log";                   // 最近跳过日志（每行一条）
@@ -79,9 +79,6 @@ final class Prefs {
     }
 
     static boolean isStrongModeEnabled(Context ctx) {
-        // v1.4 起默认开：酷狗/爱奇艺/芒果TV/腾讯视频的跳过钮都读不到文字，
-        // 只靠文字匹配跳不掉。1.8 首次运行还会强制开一次（见下），
-        // 避免旧版本界面把开关存成关后一直不生效。
         return get(ctx).getBoolean(KEY_STRONG_MODE, true);
     }
     static synchronized void ensureStrongModeForcedOnce(Context ctx) {
@@ -120,24 +117,10 @@ final class Prefs {
     }
 
     /** 单个 App 是否启用跳过：默认开，用户在「应用管理」关掉后持久化。 */
-    // v4.6 单独关掉跳过的包名集合缓存：scan() 每 200ms 查一次，
-    // 旧版每次 getStringSet 都拷贝集合。缓存后只在开关变化时失效。
-    private static volatile java.util.Set<String> disabledAppsCache;
-
-    private static java.util.Set<String> disabledApps(Context ctx) {
-        java.util.Set<String> cached = disabledAppsCache;
-        if (cached == null) {
-            cached = new java.util.HashSet<>(get(ctx).getStringSet(
-                    KEY_DISABLED_APPS,
-                    java.util.Collections.<String>emptySet()));
-            disabledAppsCache = cached;
-        }
-        return cached;
-    }
-
     static boolean isAppSkipEnabled(Context ctx, String pkg) {
-        if (pkg == null) return false;
-        return !disabledApps(ctx).contains(pkg);
+        // 直接查偏好里的只读集合，避免缓存覆盖刚恢复或刚更新的排除项。
+        return pkg!=null && !get(ctx).getStringSet(KEY_DISABLED_APPS,
+                java.util.Collections.<String>emptySet()).contains(pkg);
     }
 
     static synchronized void setAppSkipEnabled(Context ctx, String pkg, boolean enabled) {
@@ -146,7 +129,6 @@ final class Prefs {
                         java.util.Collections.<String>emptySet()));
         if (enabled) disabled.remove(pkg); else disabled.add(pkg);
         get(ctx).edit().putStringSet(KEY_DISABLED_APPS, disabled).apply();
-        disabledAppsCache = new java.util.HashSet<>(disabled);
         recordRecentApp(ctx, pkg);
     }
 
@@ -230,7 +212,7 @@ final class Prefs {
 
     /**
      * 记录最近一次开屏检测的结果（包名 \t 结果 \t 时间），界面显示用。
-     * 结果三种：「已跳过（文字）」「已点右上角（强力）」「未找到跳过按钮」。
+     * 窗口复核、点击受理情况或中止原因。
      * 让用户能判断服务到底有没有在跑、有没有检测到——没跳掉时也能看到
      * 是服务没运行，还是运行了但没找到按钮。
      */
@@ -319,14 +301,13 @@ final class Prefs {
         get(ctx).edit().putInt(KEY_ADB_CONNECT_PORT, port).apply();
     }
 
-    /** 状态栏时钟显示秒的期望状态（默认关）；4.6 起直写或 shell
-     *  写入并读回验证一致后更新。 */
+    /** 保存用户选择。开启须验证系统值，关闭优先停止恢复。 */
     static boolean isClockSecondsEnabled(Context ctx) {
         return get(ctx).getBoolean(KEY_CLOCK_SECONDS, false);
     }
 
     static void setClockSecondsEnabled(Context ctx, boolean enabled) {
-        get(ctx).edit().putBoolean(KEY_CLOCK_SECONDS, enabled).apply();
+        get(ctx).edit().putBoolean(KEY_CLOCK_SECONDS, enabled).commit();
     }
 
     /** v4.7 重启自动恢复无障碍（主动启用后方可恢复）。 */

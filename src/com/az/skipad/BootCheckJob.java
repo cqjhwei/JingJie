@@ -16,13 +16,22 @@ public final class BootCheckJob extends JobService {
         jobs.put(id,job);
         new Thread(()->{
             try {
-                if(jobs.get(id)==job) KeepAlive.check(app,job.getExtras().getLong("start",-1),
-                        job.getExtras().getInt("seconds",-1),"系统任务");
+                if(jobs.get(id)==job) dispatch(app,id,job.getExtras());
             } finally {
                 main.post(()->{ if(jobs.remove(id,job)) jobFinished(job,false); });
             }
         },"jingjie-job").start();
         return true;
+    }
+    static void dispatch(Context app,int id,android.os.PersistableBundle extras){
+        if(id==ClockSeconds.JOB){
+            ClockSeconds.ensureRestored(app,"周期复查");
+            return;
+        }
+        if(extras==null)return;
+        int seconds=extras.getInt("seconds",-1);
+        if(id!=KeepAlive.JOB+seconds || (seconds!=30 && seconds!=90))return;
+        KeepAlive.checkJob(app,extras.getInt("boot",-1),extras.getLong("start",-1),seconds);
     }
     @Override public boolean onStopJob(JobParameters job) {
         jobs.remove(job.getJobId(),job);
