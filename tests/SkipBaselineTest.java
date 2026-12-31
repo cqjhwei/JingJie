@@ -69,7 +69,7 @@ public class SkipBaselineTest extends SkipTestFixture {
         content();
         int ms=delayUntilAction(n);
         System.out.println("delayed-event-ms="+ms);
-        assertTrue(ms>=0 && ms<=32);
+        assertTrue(ms>=0 && ms<=16);
         assertEquals(1,actions(n));
     }
     @Test public void delayedWithoutEvent(){
@@ -77,7 +77,7 @@ public class SkipBaselineTest extends SkipTestFixture {
         var n=corner("跳过 3");
         int ms=delayUntilAction(n);
         System.out.println("delayed-silent-ms="+ms);
-        assertTrue(ms>=0 && ms<=80);
+        assertTrue(ms>=0 && ms<=40);
         assertEquals(1,actions(n));
     }
 }

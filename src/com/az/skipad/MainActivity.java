@@ -485,7 +485,7 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(strongMode);
-        root.addView(small("开屏出现明确的跳过按钮时立即处理。强力模式还会核对图片按钮的广告标识和页面。"
+        root.addView(small("开屏或服务刚连接时，发现明确的跳过按钮就立即处理。支持倒计时与文字分开的按钮。强力模式还会识别部分应用的专用广告控件。"
                 + "滑动、点按或切换窗口时停止本轮检测，不按固定位置点击。微信首页、聊天和支付页不操作。"
                 + "可在「应用管理」单独关闭某个应用。"));
 
@@ -502,8 +502,8 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(feedback);
-        root.addView(small("跳过成功时手机短震一下、弹小字「已拦截广告」，"
-                + "当场就知道起作用了。默认开，不想要可以关。"));
+        root.addView(small("按钮接受点击请求时手机短震一下、提示「已点击跳过」，"
+                + "广告是否关闭以页面变化为准。默认开，可以关闭。"));
 
         root.addView(section("快捷键"));
         Button info=button("关于本机");
@@ -3417,7 +3417,7 @@ Toast.makeText(this, text, Toast.LENGTH_LONG).show();
                             .append(" · 强力点 ").append(p[7])
                             .append("0".equals(p[8]) ? "" : " · 旧版盲点 " + p[8])
                             .append(" · ").append(p[9])
-                            .append("\n点击路径：").append(p[10]);
+                            .append("\n操作或未跳原因：").append(p[10]);
                 } else if (p.length == 10) {
                     // v2.0 格式：时间 包名 Activity 类型 节点数 标签 候选 强力 盲点 结果
                     sb.append('\n').append(p[0]).append("  ").append(appLabel(p[1]))

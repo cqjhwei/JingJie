@@ -215,7 +215,7 @@ public class SkipSafetyTest extends SkipTestFixture {
     @Test public void repeatedContentChangesCoalesceAndDoNotStarve(){
         open(APP,2);state(APP,SPLASH);
         waitMs(1);var n=corner("跳过广告");
-        for(int i=0;i<30;i++){content();waitMs(1);}
+        for(int i=0;i<14;i++){content();waitMs(1);}
         assertEquals(0,actions(n));
         waitMs(2);assertEquals(1,actions(n));assertEquals(0,gestures());
     }
