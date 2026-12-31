@@ -210,14 +210,30 @@ public class BootOrderingTest {
         assertNotNull(j);
         var args=new android.os.PersistableBundle(j.getExtras());
         args.putInt("boot",72);
-        String history=KeepAlive.history(app);
-        advance(31);BootCheckJob.dispatch(app,6730,args);
-        assertEquals(history,KeepAlive.history(app));
-        BootCheckJob.dispatch(app,6790,j.getExtras());
-        assertEquals(history,KeepAlive.history(app));
-        BootCheckJob.dispatch(app,6730,j.getExtras());
-        assertNotEquals(history,KeepAlive.history(app));
-        String second=KeepAlive.history(app);
+        // PAUSED controls the main looper only. Advancing 31s also makes the
+        // worker's valid local 30s check runnable. Hold it until the OS jobs
+        // have been tested, then run it and verify that it cannot log twice.
+        Handler worker=ReflectionHelpers.getStaticField(KeepAlive.class,"handler");
+        assertNotNull(worker);
+        var queue=Shadows.shadowOf(worker.getLooper());
+        queue.pause();
+        String second;
+        try{
+            String history=KeepAlive.history(app);
+            advance(31);BootCheckJob.dispatch(app,6730,args);
+            assertEquals(history,KeepAlive.history(app));
+            BootCheckJob.dispatch(app,6790,j.getExtras());
+            assertEquals(history,KeepAlive.history(app));
+            BootCheckJob.dispatch(app,6730,j.getExtras());
+            second=KeepAlive.history(app);
+            assertNotEquals(history,second);
+            assertTrue(second.contains("系统任务"));
+            assertEquals(30,Prefs.get(app).getInt("jj_boot_stage",-1));
+        }finally{
+            queue.unPause();
+        }
+        drain();
+        assertEquals(second,KeepAlive.history(app));
         stage(30);assertEquals(second,KeepAlive.history(app));
     }
     @Test public void clockOffAndPreviouslyPausedStillGetReasonAtBothJobs(){
