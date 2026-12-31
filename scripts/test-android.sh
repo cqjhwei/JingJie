@@ -18,5 +18,5 @@ for api in 34 37; do
   java -Xmx1900m -Drobolectric.offline=true -Drobolectric.dependency.dir="$PWD/build/testlibs" \
     -Drobolectric.enabledSdks="$api" -Djj.testSdk="$api" -cp "$cp:$AJAR:${support[0]}" org.junit.runner.JUnitCore \
     com.az.skipad.AndroidBootTest com.az.skipad.BootOrderingTest com.az.skipad.RecoveryTest \
-    com.az.skipad.SkipBaselineTest com.az.skipad.SkipSafetyTest
+    com.az.skipad.SkipBaselineTest com.az.skipad.SkipSafetyTest com.az.skipad.SplashRulesTest
 done
