@@ -7,8 +7,6 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.graphics.Rect;
 import android.provider.Settings;
-import android.view.accessibility.AccessibilityNodeInfo;
-import java.lang.reflect.Method;
 import java.time.Duration;
 import org.junit.Before;
 import org.junit.Test;
@@ -21,10 +19,9 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowSystemClock;
-import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk=34,manifest=Config.NONE,packageName="com.az.skipad")
+@Config(sdk={34,37},manifest=Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class AndroidBootTest {
     Application app;
@@ -135,14 +132,11 @@ public class AndroidBootTest {
         }
     }
     @Test public void adButtonGuard() throws Exception{
-        var svc=Robolectric.buildService(SkipAdService.class).create().get();
-        ReflectionHelpers.setField(svc,"sessionPackage","com.example.video");
         Rect corner=new Rect(800,100,1010,190);
-        assertNotNull(match(svc,"跳过 3",corner));
-        assertNull(match(svc,"跳过广告.apk",corner));
-        assertNull(match(svc,"支付",corner));
-        assertNull(match(svc,"跳过",new Rect(440,1100,640,1200)));
-        svc.onDestroy();
+        assertNotNull(match("跳过 3",corner));
+        assertNull(match("跳过广告.apk",corner));
+        assertNull(match("支付",corner));
+        assertNull(match("跳过",new Rect(440,1100,640,1200)));
     }
     @Test public void dispatchUnlockedBootBroadcast() throws Exception {
         allow();
@@ -198,11 +192,108 @@ public class AndroidBootTest {
         KeepAlive.onBoot(app);unchanged();
         assertEquals(1,ClockSeconds.currentValue(app));
     }
-    Object match(SkipAdService svc,String label,Rect r)throws Exception{
-        Method m=SkipAdService.class.getDeclaredMethod("matchRules",AccessibilityNodeInfo.class,String.class,
-            String.class,String.class,int.class,int.class,long.class,Rect.class,long.class,String[].class,boolean[].class,boolean[].class);
-        m.setAccessible(true);
-        return m.invoke(svc,AccessibilityNodeInfo.obtain(),label,null,null,1080,2400,2592000L,r,
-            (long)r.width()*r.height(),new String[1],new boolean[1],new boolean[1]);
+    Object match(String label,Rect r){
+        return Rules.match(label,null,null,r,1080,2400);
+    }
+    private void seconds(int v){Settings.Secure.putInt(cr,ClockSeconds.SETTING,v);}
+    private void clockOnly(){
+        allow();
+        Prefs.get(app).edit().putBoolean("enabled",false).putBoolean("auto_restore_accessibility",false).commit();
+        Prefs.setClockSecondsEnabled(app,true);
+        seconds(0);
+    }
+    private JobScheduler jobs(){return app.getSystemService(JobScheduler.class);}
+    @Test public void clockStandaloneBootAndTwoChecks(){
+        clockOnly();
+        KeepAlive.onBoot(app);unchanged();
+        assertEquals(1,ClockSeconds.currentValue(app));
+        assertEquals(3,jobs().getAllPendingJobs().size());
+        var task=jobs().getPendingJob(ClockSeconds.JOB);
+        assertTrue(task.isPersisted());assertTrue(task.isPeriodic());
+        assertEquals(900000L,task.getIntervalMillis());
+        assertEquals(0,Settings.Global.getInt(cr,"adb_wifi_enabled",-1));
+        KeepAlive.cancelRecovery(app);
+        assertNotNull(jobs().getPendingJob(6730));
+        assertNotNull(jobs().getPendingJob(6790));
+        for(int sec:new int[]{30,90}){
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(sec==30?30:60));
+            seconds(0);
+            BootCheckJob.dispatch(app,6700+sec,jobs().getPendingJob(6700+sec).getExtras());
+            assertEquals(sec,Prefs.get(app).getInt("jj_boot_stage",-1));
+            assertEquals(1,ClockSeconds.currentValue(app));unchanged();
+        }
+        assertTrue(ClockSeconds.diagnostic(app).contains("系统值开"));
+    }
+    @Test public void periodicJobOnlyRestoresClock(){
+        allow();Prefs.setClockSecondsEnabled(app,true);seconds(0);
+        BootCheckJob.dispatch(app,ClockSeconds.JOB,null);
+        assertEquals(1,ClockSeconds.currentValue(app));unchanged();
+        assertEquals(-1,start());
+        assertTrue(ClockSeconds.userToggle(app,false));
+        assertFalse(Prefs.isClockSecondsEnabled(app));
+        assertNull(jobs().getPendingJob(ClockSeconds.JOB));
+        BootCheckJob.dispatch(app,ClockSeconds.JOB,null);
+        KeepAlive.onBoot(app);
+        assertEquals(0,ClockSeconds.currentValue(app));
+    }
+    @Test public void missingGrantKeepsOptInAndCanOptOut(){
+        Prefs.setClockSecondsEnabled(app,true);
+        seconds(0);
+        KeepAlive.onBoot(app);
+        assertEquals(0,ClockSeconds.currentValue(app));
+        assertTrue(ClockSeconds.diagnostic(app).contains("待授予"));
+        seconds(1);
+        assertFalse(ClockSeconds.userToggle(app,false));
+        assertFalse(Prefs.isClockSecondsEnabled(app));
+        assertNull(jobs().getPendingJob(ClockSeconds.JOB));
+        seconds(0); allow();
+        ClockSeconds.ensureRestored(app,"核验授权");
+        assertEquals(0,ClockSeconds.currentValue(app));unchanged();
+    }
+    @Test public void externalSecondsDoesNotOptIn(){
+        seconds(1);allow();
+        ClockSeconds.ensureRestored(app,"启动");
+        assertFalse(Prefs.isClockSecondsEnabled(app));
+        assertNull(jobs().getPendingJob(ClockSeconds.JOB));
+        assertEquals(1,ClockSeconds.currentValue(app));
+        assertTrue(ClockSeconds.userToggle(app,true));
+        assertTrue(Prefs.isClockSecondsEnabled(app));
+        assertNotNull(jobs().getPendingJob(ClockSeconds.JOB));
+    }
+    @Test public void clockUpgradeWithoutStartingAccessibility()throws Exception{
+        clockOnly();
+        Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserUnlocked(true);
+        new BootReceiver().onReceive(app,new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        for(int n=0;n<200 && ClockSeconds.currentValue(app)!=1;n++)Thread.sleep(10);
+        assertEquals(1,ClockSeconds.currentValue(app));
+        assertNotNull(jobs().getPendingJob(ClockSeconds.JOB));
+        assertEquals(-1,start());unchanged();
+        assertEquals(123,Prefs.getSkipCount(app));
+    }
+    private void advanceWatch(long ms)throws Exception{
+        Object watch=org.robolectric.util.ReflectionHelpers.getStaticField(ClockSeconds.class,"watch");
+        android.os.Handler handler=org.robolectric.util.ReflectionHelpers.getField(watch,"handler");
+        var worker=Shadows.shadowOf(handler.getLooper());
+        worker.idle();
+        worker.idleFor(Duration.ofMillis(ms));
+        worker.idle();
+    }
+    @Test public void clockRecoversTwoFastResetsAndCancelsPending()throws Exception{
+        clockOnly();KeepAlive.onBoot(app);
+        seconds(0);cr.notifyChange(Settings.Secure.getUriFor("clock_seconds"),null);
+        advanceWatch(200);
+        assertEquals(1,ClockSeconds.currentValue(app));
+        seconds(0);cr.notifyChange(Settings.Secure.getUriFor("clock_seconds"),null);
+        advanceWatch(200);
+        assertEquals(0,ClockSeconds.currentValue(app));
+        advanceWatch(5100);
+        assertEquals(1,ClockSeconds.currentValue(app));
+        seconds(0);cr.notifyChange(Settings.Secure.getUriFor("clock_seconds"),null);
+        advanceWatch(100);
+        assertTrue(ClockSeconds.userToggle(app,false));
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(8));
+        assertEquals(0,ClockSeconds.currentValue(app));
+        assertNull(jobs().getPendingJob(ClockSeconds.JOB));
+        unchanged();
     }
 }

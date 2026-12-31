@@ -3,7 +3,10 @@ package com.az.skipad;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
-import android.net.Uri;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
+import android.os.SystemClock;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.provider.Settings;
@@ -13,8 +16,10 @@ final class ClockSeconds {
 
     static final String SETTING = "clock_seconds";
 
-    private static volatile boolean observerRegistered;
-    private static volatile long lastObserverHealMs;
+    static final int JOB=6801;
+    private static final long PERIOD_MS=15*60*1000L;
+    private static final long MIN_HEAL_INTERVAL_MS=5000;
+    private static Watch watch;
 
     private ClockSeconds() {
     }
@@ -58,95 +63,118 @@ final class ClockSeconds {
     }
 
     /**
-     * 校验恢复：期望状态为开、系统值不是 1 时写回。
-     * source 是触发来源（开机/无障碍启动/打开主界面），只在
-     * 真的发生恢复或恢复不了时记日志，不刷屏、不打扰用户。
+     * 观察者按开关注册，每次执行时重新核实意愿。短时间反复掉秒时保留一次尾部复查，
+     * 避免把最后一次重置吞掉。与无障碍绑定、无线调试和净界主开关相互独立。
      */
-    /**
-     * v6.6 秒掉落即时监听：ColorOS 可能在运行中把 clock_seconds
-     * 写回 0（不只重启），旧版只能等 15 分钟周期复查/打开界面
-     * 才发现。注册 Settings.Secure 内容观察者，值被改掉立刻
-     * 记日志（掉秒事件）并直写恢复（恢复事件），进程活着时
-     * 秒级自愈。进程被杀/自启动被禁时观察者不存在，仍靠开机
-     * 广播+周期复查兜底，属 ColorOS 硬限制，不夸大。
-     * 幂等：多处调用只注册一次。
-     */
-    static void registerObserver(final Context ctx) {
-        if (observerRegistered) return;
-        synchronized (ClockSeconds.class) {
-            if (observerRegistered) return;
-            try {
-                final Context app = ctx.getApplicationContext();
-                HandlerThread thread = new HandlerThread(
-                        "jingjie-clock-seconds-observer");
-                thread.start();
-                Uri uri = Settings.Secure.getUriFor(SETTING);
-                app.getContentResolver().registerContentObserver(
-                        uri, false,
-                        new ContentObserver(
-                                new Handler(thread.getLooper())) {
-                            @Override
-                            public void onChange(boolean selfChange) {
-                                try {
-                                    if (!Prefs.isClockSecondsEnabled(app)) {
-                                        return;
-                                    }
-                                    int value = currentValue(app);
-                                    if (value == 1) return;
-                                    long now = System.currentTimeMillis();
-                                    if (now - lastObserverHealMs < 5_000L) {
-                                        return;
-                                    }
-                                    lastObserverHealMs = now;
-                                    Prefs.appendCleanupLog(app,
-                                            "状态栏时钟显示秒：监听到 "
-                                            + "clock_seconds 被改成 "
-                                            + value + "（掉秒），"
-                                            + "立即直写恢复…");
-                                    if (writeDirect(app, true)) {
-                                        Prefs.appendCleanupLog(app,
-                                                "状态栏时钟显示秒："
-                                                + "已即时恢复为 1 ✓。");
-                                    } else {
-                                        Prefs.appendCleanupLog(app,
-                                                "状态栏时钟显示秒："
-                                                + "即时恢复失败（无直写"
-                                                + "权限或被系统拦截），"
-                                                + "开机复查或打开净界会"
-                                                + "再试。请在保活向导中"
-                                                + "单独核验直写权限。");
-                                    }
-                                } catch (Exception ignored) {
-                                    // 监听恢复失败等周期复查兜底
-                                }
-                            }
-                        });
-                observerRegistered = true;
-            } catch (Exception ignored) {
-                // 注册失败不影响其他触发点
+    private static final class Watch implements Runnable {
+        final Context app;
+        final HandlerThread thread=new HandlerThread("jingjie-clock");
+        final Handler handler;
+        final ContentObserver observer;
+        long nextAllowed;
+        boolean pending;
+        Watch(Context app){
+            this.app=app;
+            thread.start();
+            handler=new Handler(thread.getLooper());
+            observer=new ContentObserver(handler){
+                @Override public void onChange(boolean self){
+                    synchronized(ClockSeconds.class){
+                        if(watch!=Watch.this || pending || !Prefs.isClockSecondsEnabled(app) || currentValue(app)==1)return;
+                        pending=true;
+                        handler.postDelayed(Watch.this,Math.max(100L,nextAllowed-SystemClock.elapsedRealtime()));
+                    }
+                }
+            };
+        }
+        @Override public void run(){
+            synchronized(ClockSeconds.class){
+                pending=false;
+                if(watch!=this || !Prefs.isClockSecondsEnabled(app) || currentValue(app)==1)return;
+                nextAllowed=SystemClock.elapsedRealtime()+MIN_HEAL_INTERVAL_MS;
+                restore(app,"系统值变化");
             }
+        }
+        void close(){
+            handler.removeCallbacksAndMessages(null);
+            try{app.getContentResolver().unregisterContentObserver(observer);}catch(RuntimeException ignored){}
+            thread.quitSafely();
         }
     }
-
-    static void ensureRestored(Context ctx, String source) {
-        try {
-            if (!Prefs.isClockSecondsEnabled(ctx)) return;
-            if (currentValue(ctx) == 1) return;
-            Prefs.appendCleanupLog(ctx, "状态栏时钟显示秒："
-                    + source + "发现 clock_seconds="
-                    + currentValue(ctx) + "（掉秒），尝试直写恢复…");
-            if (writeDirect(ctx, true)) {
-                Prefs.appendCleanupLog(ctx, "状态栏时钟显示秒："
-                        + source + "已直写恢复为 1 ✓（无需配对）。");
-            } else {
-                Prefs.appendCleanupLog(ctx, "状态栏时钟显示秒："
-                        + source + "发现 clock_seconds 已被重置，"
-                        + "但系统未确认写入，"
-                        + "请在保活向导中核验直写权限"
-                        + "并检查系统是否支持。");
+    static synchronized void registerObserver(Context context) {
+        Context app=context.getApplicationContext();
+        if(!Prefs.isClockSecondsEnabled(app)){stop(app);return;}
+        if(watch!=null && watch.app!=app){watch.close();watch=null;}
+        if(watch==null){
+            Watch w=new Watch(app);
+            try{
+                app.getContentResolver().registerContentObserver(
+                    Settings.Secure.getUriFor(SETTING),false,w.observer);
+                watch=w;
+            }catch(RuntimeException ex){
+                w.close();
+                Prefs.appendCleanupLog(app,"秒数监听注册失败，将按系统任务复查");
             }
-        } catch (Exception ignored) {
-            // 恢复失败不影响其他功能
         }
+        try{
+            JobScheduler jobs=app.getSystemService(JobScheduler.class);
+            // 同一 ID 已在排队时不要重排，避免频繁打开界面推迟任务。
+            if(jobs!=null && jobs.getPendingJob(JOB)!=null)return;
+            JobInfo task=new JobInfo.Builder(JOB,new ComponentName(app,BootCheckJob.class))
+                    .setPeriodic(PERIOD_MS).setPersisted(true).build();
+            if(jobs==null || jobs.schedule(task)!=JobScheduler.RESULT_SUCCESS)
+                Prefs.appendCleanupLog(app,"系统未接收秒数周期复查");
+        }catch(RuntimeException ex){Prefs.appendCleanupLog(app,"秒数周期复查注册失败");}
+    }
+    private static void stop(Context c){
+        if(watch!=null){watch.close();watch=null;}
+        try{
+            JobScheduler jobs=c.getSystemService(JobScheduler.class);
+            if(jobs!=null && jobs.getPendingJob(JOB)!=null)jobs.cancel(JOB);
+        }catch(RuntimeException ignored){}
+    }
+    private static void restore(Context c,String source){
+        if(!Prefs.isClockSecondsEnabled(c) || currentValue(c)==1)return;
+        boolean ok=writeDirect(c,true);
+        String status=ok?"已恢复并读回 1":hasDirectWritePermission(c)?"系统未确认写入":"缺少直写权限";
+        String key="clock_recovery_result";
+        String result=source+" · "+status;
+        if(!result.equals(Prefs.get(c).getString(key,null))){
+            Prefs.get(c).edit().putString(key,result).apply();
+            Prefs.appendCleanupLog(c,"状态栏秒数 · "+result);
+        }
+    }
+    static synchronized void ensureRestored(Context c,String source){
+        try{
+            registerObserver(c);
+            restore(c,source);
+        }catch(RuntimeException ex){Prefs.appendCleanupLog(c,"秒数复查失败 · "+source);}
+    }
+    // 关掉托管优先于写系统值。即使权限已被收回，也不留自动写回 1 的任务。
+    static synchronized boolean userToggle(Context c,boolean enabled){
+        if(!enabled){
+            Prefs.setClockSecondsEnabled(c,false);
+            stop(c);
+        }
+        boolean done=currentValue(c)==(enabled?1:0) || writeDirect(c,enabled);
+        if(done && enabled) confirmEnabled(c);
+        return done;
+    }
+    static synchronized void confirmEnabled(Context c){
+        Prefs.setClockSecondsEnabled(c,true);
+        ensureRestored(c,"开启后");
+    }
+    static String diagnostic(Context c){
+        int value=currentValue(c);
+        String actual=value==1?"开":value==0?"关":"未知";
+        String state="状态栏秒数  系统值"+actual;
+        if(!Prefs.isClockSecondsEnabled(c))return state+" · 自动恢复关";
+        if(!hasDirectWritePermission(c))return state+" · 待授予直写权限";
+        boolean pending=false;
+        try{
+            JobScheduler jobs=c.getSystemService(JobScheduler.class);
+            pending=jobs!=null && jobs.getPendingJob(JOB)!=null;
+        }catch(RuntimeException ignored){}
+        return state+" · 自动恢复开 · "+(pending?"已安排周期复查":"周期复查未登记");
     }
 }

@@ -322,12 +322,17 @@ Thread.currentThread().interrupt();
 }
 }
 
-/** 等前台包名变成 expectPkg（或包含子串），超时返回 false。 */
+/** 只接受明确的目标包，切出后终止操作，超时返回 false。 */
 private boolean waitForeground(String expectPkg, long timeoutMs) {
 long deadline = System.currentTimeMillis() + timeoutMs;
 while (System.currentTimeMillis() < deadline) {
 String fg = service() == null? null: service().fgPackage();
-if (fg!= null && fg.contains(expectPkg)) return true;
+boolean exact = expectPkg.equals(fg)
+    || ("assistantscreen".equals(expectPkg) && ("com.coloros.assistantscreen".equals(fg)
+        || "com.oplus.assistantscreen".equals(fg)))
+    || ("settings".equals(expectPkg) && ("com.android.settings".equals(fg)
+        || "com.oplus.settings".equals(fg) || "com.coloros.settings".equals(fg)));
+if (exact && service()!=null && service().bindCleanup(fg)) return true;
 sleep(300);
 }
 return false;
@@ -384,14 +389,14 @@ for (int screen = 0; screen <= scrolls; screen++) {
 for (String name: names) {
 AccessibilityNodeInfo node = findText(name);
 if (node!= null) {
-if (service().tapNode(node)) {
+if (service()!=null && service().tapNode(node)) {
 sleep(1200);
 return true;
 }
 }
 }
 if (screen < scrolls) {
-if (!service().swipeUp()) break;
+if (service()==null || !service().swipeUp()) break;
 sleep(700);
 }
 }
@@ -400,7 +405,7 @@ return false;
 
 private void back(int times) {
 for (int i = 0; i < times; i++) {
-service().pressBack();
+if(service()==null || !service().pressBack()) break;
 sleep(700);
 }
 }
@@ -420,10 +425,11 @@ this.checked = checked;
 
 /**
 * 读当前页全部开关行：文字节点标题精确匹配时，在其祖先行容器里找
-* checkable 节点。同一标题多行时保留第一个。
+* checkable 节点。同一标题对应不同控件时放弃。
 */
 private Map<String, SwitchRow> readSwitchRows() {
 Map<String, SwitchRow> rows = new LinkedHashMap<>();
+Set<String> ambiguous = new HashSet<>();
 AccessibilityNodeInfo root = service() == null? null: service().rootNode();
 List<AccessibilityNodeInfo> nodes = allNodes(root);
 // 父子关系表（AccessibilityNodeInfo.getParent 也可用，但遍历更稳）
@@ -436,10 +442,16 @@ if (child!= null) parent.put(child, node);
 }
 for (AccessibilityNodeInfo node: nodes) {
 String title = textOf(node);
-if (title.isEmpty() || rows.containsKey(title)) continue;
+if (title.isEmpty() || ambiguous.contains(title)) continue;
 if (!node.isVisibleToUser()) continue;
 AccessibilityNodeInfo switchNode = findCheckable(node, parent);
 if (switchNode!= null) {
+SwitchRow existing=rows.get(title);
+if(existing!=null && !existing.switchNode.equals(switchNode)){
+    rows.remove(title);
+    ambiguous.add(title);
+    continue;
+}
 rows.put(title, new SwitchRow(title, switchNode,
 switchNode.isChecked()));
 }
@@ -457,8 +469,17 @@ return rows;
             Map<AccessibilityNodeInfo, AccessibilityNodeInfo> parent) {
         AccessibilityNodeInfo container = node;
         for (int level = 0; level < 5 && container != null; level++) {
+            if(container.isScrollable())return null;
             List<AccessibilityNodeInfo> found = checkablesIn(container);
-            if (found.size() == 1) return found.get(0);
+            if (found.size() == 1) {
+                AccessibilityNodeInfo control=found.get(0);
+                if(node.equals(control))return control;
+                // 同一大容器内的独立标题不能借用另一行唯一的开关。
+                android.graphics.Rect title=new android.graphics.Rect(), button=new android.graphics.Rect();
+                node.getBoundsInScreen(title); control.getBoundsInScreen(button);
+                return !title.isEmpty() && !button.isEmpty() && title.top<button.bottom &&
+                       title.bottom>button.top ? control : null;
+            }
             if (found.size() > 1 && level > 0) return null;
             container = parent.get(container);
         }
@@ -479,24 +500,9 @@ return rows;
                 if (child != null) stack.push(child);
             }
         }
+        if(!stack.isEmpty())out.clear(); // 没有读完容器就无法确认唯一性
         return out;
     }
-
-private AccessibilityNodeInfo firstCheckable(AccessibilityNodeInfo root) {
-ArrayDeque<AccessibilityNodeInfo> stack = new ArrayDeque<>();
-stack.push(root);
-int visited = 0;
-while (!stack.isEmpty() && visited < 200) {
-AccessibilityNodeInfo node = stack.pop();
-visited++;
-if (node.isCheckable() && node.isVisibleToUser()) return node;
-for (int i = 0; i < node.getChildCount(); i++) {
-AccessibilityNodeInfo child = node.getChild(i);
-if (child!= null) stack.push(child);
-}
-}
-return null;
-}
 
     /**
      * 把当前页（可下滑翻屏）里 targets 指定的开关拨到目标状态并回读验证。
@@ -517,7 +523,7 @@ return null;
                 Map<String, SwitchRow> rows = readSwitchRows();
                 for (Map.Entry<String, Boolean> e : targets.entrySet()) {
                     String title = e.getKey();
-                    if (done.contains(title)) continue;
+                    if (seen.contains(title)) continue;
                     SwitchRow row = rows.get(title);
                     if (row == null) continue;
                     seen.add(title);
@@ -535,16 +541,15 @@ return null;
                         }
                         recordBackup(entry);
                     }
-                    if (service().tapNode(row.switchNode)) {
+                    if (service()!=null && service().tapNode(row.switchNode)) {
                         sleep(800);
                         // 回读验证
                         SwitchRow after = readSwitchRows().get(title);
-                        if (after == null || after.checked == e.getValue()) {
-                            // 行消失（卡片管理类）或状态已达目标，都算成功
+                        if (after != null && after.checked == e.getValue()) {
                             done.add(title);
                             log("  " + (e.getValue() ? "开 " : "关 ") + title);
                         } else {
-                            log("  ✗ 「" + title + "」拨后回读未变，稍后重试");
+                            log("  ✗ 「" + title + "」操作结果未确认，停止重试");
                         }
                     } else {
                         log("  ✗ 「" + title + "」点击失败");
@@ -553,9 +558,9 @@ return null;
                     break; // 重读本屏
                 }
             }
-            if (done.size() >= targets.size()) break;
+            if (seen.size() >= targets.size()) break;
             if (screen < maxScreens) {
-                if (!service().swipeUp()) break;
+                if (service()==null || !service().swipeUp()) break;
                 sleep(700);
             }
         }
@@ -583,29 +588,19 @@ return null;
      */
     private void closeAllSwitches(String itemId, String pageLabel, int maxScreens) {
         int closed = 0;
-        for (int screen = 0; screen <= maxScreens; screen++) {
-            boolean acted = true;
-            while (acted) {
-                acted = false;
-                for (SwitchRow row : readSwitchRows().values()) {
-                    if (!row.checked) continue;
-                    JSONObject entry = backupEntry("switch", itemId);
-                    try {
-                        entry.put("page", pageLabel);
-                        entry.put("title", row.title);
-                        entry.put("orig", true);
-                    } catch (Exception ignored) {
-                    }
-                    recordBackup(entry);
-                    if (service().tapNode(row.switchNode)) {
-                        sleep(600);
-                        closed++;
-                        acted = true;
-                    }
-                    break;
-                }
+        Set<String> attempted=new HashSet<>();
+        for (int screen=0;screen<=maxScreens;screen++) {
+            Map<String,SwitchRow> before=readSwitchRows();
+            // 一屏只处理最初读到的开关，限制动态列表和同一开关多个别名。
+            Map<String,Boolean> targets=new LinkedHashMap<>();
+            Set<AccessibilityNodeInfo> controls=new HashSet<>();
+            for(SwitchRow row:before.values()){
+                if(!row.checked || !attempted.add(row.title) || !controls.add(row.switchNode))continue;
+                targets.put(row.title,false);
             }
-            if (screen < maxScreens && !service().swipeUp()) break;
+            closed+=setSwitches(itemId,pageLabel,targets,0,true).size();
+            SkipAdService svc=service();
+            if(screen>=maxScreens || svc==null || !svc.swipeUp())break;
             sleep(600);
         }
         log("  共关掉 " + closed + " 个开关");
@@ -883,7 +878,7 @@ return null;
         }
         SwitchRow row = rows.get(want);
         AccessibilityNodeInfo node = row != null ? row.switchNode : findText(want);
-        if (node != null && service().tapNode(node)) {
+        if (node != null && service()!=null && service().tapNode(node)) {
             sleep(800);
             SwitchRow after = readSwitchRows().get(want);
             log(after != null && after.checked
@@ -1036,6 +1031,10 @@ return null;
             return;
         }
         sleep(1500); // 列表加载
+        if(findText("广告跟踪")==null){
+            log("  未确认广告跟踪页面，已停止操作");
+            return;
+        }
         if (rt == null) {
             closeAllSwitches("ad_tracking", "广告跟踪", 40);
         } else {
@@ -1189,8 +1188,7 @@ log(" 营销渠道共关掉 " + closed + "/" + channels.size() + " 个");
 
 /**
 * 打开渠道通知设置页拨总开关。页面开关识别保守策略：
-* 优先行文字含渠道名/「允许通知」/「显示通知」的开关行；
-* 找不到且页面只有一个 checkable 开关时用它；多义则放弃不乱点。
+* 先确认渠道名，再精确识别唯一的通知开关。
 */
 private boolean setChannelEnabled(Channel ch, boolean targetOn) {
 Intent intent = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
@@ -1205,21 +1203,23 @@ return false;
 }
 sleep(1500);
 if (!waitForeground("settings", 6_000)) {
-// ColorOS 渠道页可能挂在 systemui/设置变体包名下，放宽等待
-sleep(1000);
+log(" 没有确认通知设置页，已停止操作");
+return false;
+}
+if(ch.name==null || ch.name.trim().isEmpty() || findText(ch.name)==null){
+    log(" 未确认目标渠道名称，已停止操作");
+    return false;
 }
 Map<String, SwitchRow> rows = readSwitchRows();
 SwitchRow target = null;
 for (SwitchRow row: rows.values()) {
-if (row.title.contains(ch.name)
-|| row.title.contains("允许通知")
-|| row.title.contains("显示通知")) {
-target = row;
-break;
-}
-}
-if (target == null && rows.size() == 1) {
-target = rows.values().iterator().next();
+    if(ch.name.equals(row.title) || "允许通知".equals(row.title) || "显示通知".equals(row.title)){
+        if(target!=null && !target.switchNode.equals(row.switchNode)){
+            log(" 多个通知开关，未操作");
+            return false;
+        }
+        target=row;
+    }
 }
 if (target == null) {
 log(" 渠道页开关无法唯一确认（读到 " + rows.size() + " 个开关行），不乱点");
@@ -1227,15 +1227,10 @@ back(1);
 return false;
 }
 boolean ok = target.checked == targetOn;
-if (!ok && service().tapNode(target.switchNode)) {
+if (!ok && service()!=null && service().tapNode(target.switchNode)) {
 sleep(800);
-// 回读：同名行或唯一开关
-Map<String, SwitchRow> after = readSwitchRows();
-SwitchRow row = after.get(target.title);
-if (row == null && after.size() == 1) {
-row = after.values().iterator().next();
-}
-ok = row!= null && row.checked == targetOn;
+SwitchRow row = readSwitchRows().get(target.title);
+ok = row!=null && row.checked==targetOn && findText(ch.name)!=null;
 }
 back(1);
 return ok;
