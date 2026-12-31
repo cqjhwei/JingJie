@@ -21,14 +21,14 @@ import java.util.HashSet;
 import java.util.Set;
 import android.os.SystemClock;
 import java.util.Locale;
-import java.util.Objects;
+import static com.az.skipad.SplashButton.*;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** 仅对当前窗口中经过复核的跳过控件发 ACTION_CLICK。 */
 public class SkipAdService extends AccessibilityService {
     private static final int MAX_NODES=360;
-    private static final int EVENT_GAP_MS=32;
+    private static final int EVENT_GAP_MS=16;
     private static final long WINDOW_MS=12000;
     private static final long COOLDOWN_MS=5000;
     private static final String PKG_WECHAT = "com.tencent.mm";
@@ -89,6 +89,9 @@ public class SkipAdService extends AccessibilityService {
     private int foregroundWindow=-1;
     private final Map<String,Long> quietUntil = new LinkedHashMap<>();
     private Session current;
+    private boolean initialWindow=true;
+    private int bindAttempts;
+    private final Runnable afterBind=()->inspectInitialWindow(null,-1);
 
     // 所有广告操作都在主线程。计时器只引用自身会话，不复用上一次的节点。
     private final class Session implements Runnable {
@@ -97,7 +100,8 @@ public class SkipAdService extends AccessibilityService {
         final long start=SystemClock.elapsedRealtime(), wall=System.currentTimeMillis();
         long scannedAt=-1;
         int firstNodes=-1;
-        boolean sawLabel,sawCandidate,snapshot;
+        boolean sawLabel,sawCandidate,snapshot,afterSplash;
+        String reason="";
         Session(String pkg,String activity,int window) {
             this.pkg=pkg; this.activity=activity; this.window=window;
             this.page=shortActivity(activity).toLowerCase(Locale.ROOT);
@@ -113,7 +117,7 @@ public class SkipAdService extends AccessibilityService {
             if(current!=this)return;
             long age=SystemClock.elapsedRealtime()-start;
             // 首屏立即检查。无内容事件时短时间补扫，随后快速降频。
-            long gap=age<1200?80:age<3000?160:age<6000?400:800;
+            long gap=age<800?40:age<1800?80:age<3000?160:age<6000?400:800;
             handler.postDelayed(this,Math.max(1,Math.min(gap,WINDOW_MS-age)));
         }
         void changed(){
@@ -150,6 +154,8 @@ public class SkipAdService extends AccessibilityService {
         } catch (Exception ignored) {
             // 解析失败不影响硬编码排除清单
         }
+        // 恢复绑定时，首个窗口事件可能早已发完。只接管当下活动窗口。
+        if(foregroundPackage==null)afterBind.run();
         // 启动确认：让用户知道服务活着（反馈开关关时也提示）
         try {
             Toast.makeText(this, "净界已启动", Toast.LENGTH_SHORT).show();
@@ -159,6 +165,30 @@ public class SkipAdService extends AccessibilityService {
     }
 
 
+    private void endInitialWindow(){
+        initialWindow=false;
+        handler.removeCallbacks(afterBind);
+    }
+    private void inspectInitialWindow(String expectedPkg,int expectedWindow){
+        if(!initialWindow || current!=null || foregroundPackage!=null || cleanupMode || !Prefs.isEnabled(this))return;
+        AccessibilityNodeInfo root;
+        try{root=getRootInActiveWindow();}catch(RuntimeException stale){root=null;}
+        if(root==null || root.getPackageName()==null || root.getWindowId()<0){
+            if(instance==this && bindAttempts<4){
+                handler.removeCallbacks(afterBind);
+                handler.postDelayed(afterBind,40L << bindAttempts++);
+            }
+            return;
+        }
+        String pkg=root.getPackageName().toString();
+        int window=root.getWindowId();
+        if(expectedPkg!=null && (!pkg.equals(expectedPkg) || window!=expectedWindow))return;
+        endInitialWindow();
+        if(pkg.isEmpty() || sensitive(pkg) || !isEligible(pkg))return;
+        foregroundPackage=pkg;foregroundWindow=window;foregroundActivity="";
+        current=new Session(pkg,"",window);
+        current.run();
+    }
     @Override public void onInterrupt(){ stopForInput(); }
     private void detach(){
         if(instance==this){instance=null; KeepAlive.onUnbound(this);}
@@ -233,6 +263,7 @@ public class SkipAdService extends AccessibilityService {
         quietUntil.put(pkg,now+COOLDOWN_MS);
     }
     private void stopForInput(){
+        endInitialWindow();
         if(current!=null) pause(current.pkg);
         finish("用户操作，已停止","",false);
     }
@@ -247,8 +278,10 @@ public class SkipAdService extends AccessibilityService {
         current=null;
         handler.removeCallbacks(s);
         if(!s.sawCandidate && !s.sawLabel && !Rules.splash(s.page))return;
+        if(why.isEmpty() && !s.reason.isEmpty())why=s.reason;
+        if(why.isEmpty() && s.sawLabel && !s.sawCandidate)why="有广告标识，未找到跳过控件";
         Prefs.setLastDetect(this,s.pkg,result);
-        Prefs.addDiagnostic(this,s.wall,s.pkg,shortActivity(s.activity),"开屏",
+        Prefs.addDiagnostic(this,s.wall,s.pkg,shortActivity(s.activity),s.activity.isEmpty()?"首窗补查":"开屏",
             s.firstNodes,s.sawLabel,s.sawCandidate,enhanced?1:0,0,result,why);
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent e){
@@ -272,11 +305,22 @@ public class SkipAdService extends AccessibilityService {
         int wid=e.getWindowId();
         if(type==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED){
             if(current!=null && current.pkg.equals(pkg) && current.window==wid) current.changed();
+            else if(initialWindow && wid>=0 && !pkg.isEmpty() && !sensitive(pkg) && isEligible(pkg))
+                inspectInitialWindow(pkg,wid);
             return;
         }
         if(type!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)return;
         String name=e.getClassName()==null?"":e.getClassName().toString();
+        if("android.widget.Toast".equals(name))return;
+        if(current!=null && current.pkg.equals(pkg) && current.window==wid
+                && ("android.widget.FrameLayout".equals(name) || "android.view.View".equals(name))){
+            current.changed();return;
+        }
+        endInitialWindow();
         boolean change=!pkg.equals(foregroundPackage);
+        // 只让已开始的首屏检测跨一次启动页切换，不在普通应用内导航时重新启动。
+        boolean enteringMain=!change && wid!=foregroundWindow && current!=null && SystemClock.elapsedRealtime()-current.start<4000
+            && (Rules.splash(current.page) || current.activity.isEmpty());
         boolean same=!change && wid==foregroundWindow && name.equals(foregroundActivity);
         foregroundPackage=pkg; foregroundActivity=name; foregroundWindow=wid;
         if(change) cleanupPackage=null;
@@ -290,28 +334,12 @@ public class SkipAdService extends AccessibilityService {
                 && !pkg.equals(getPackageName()) && !isInstallerPackage(pkg)) Prefs.recordRecentApp(this,pkg);
         String page=shortActivity(name).toLowerCase(Locale.ROOT);
         if(!isEligible(pkg) || Rules.protectedPage(page) ||
-            (!change && !Rules.splash(page)) || (sensitive(pkg) && !Rules.dedicated(page)))return;
+            (!change && !enteringMain && !Rules.splash(page)) || (sensitive(pkg) && !Rules.dedicated(page)))return;
         Long until=quietUntil.get(pkg);
         if(until!=null && until>SystemClock.elapsedRealtime())return;
         current=new Session(pkg,name,wid);
+        current.afterSplash=enteringMain && !Rules.splash(page);
         current.run();
-    }
-    private static boolean belongs(AccessibilityNodeInfo n,String pkg,int window){
-        return n!=null && window>=0 && n.getWindowId()==window && pkg.contentEquals(
-            n.getPackageName()==null?"":n.getPackageName());
-    }
-    private static Rect bounds(AccessibilityNodeInfo node){
-        Rect r=new Rect();
-        node.getBoundsInScreen(r);
-        return r;
-    }
-    private static boolean content(AccessibilityNodeInfo node){
-        if(node.isEditable() || node.isPassword() || node.getCollectionInfo()!=null)return true;
-        CharSequence cls=node.getClassName();
-        if(cls==null)return false;
-        String name=cls.toString();
-        return name.endsWith("ListView") || name.endsWith("RecyclerView") ||
-               name.endsWith("EditText") || name.endsWith("GridView");
     }
     private static boolean nav(CharSequence t){
         if(t==null || t.length()>5)return false;
@@ -321,24 +349,19 @@ public class SkipAdService extends AccessibilityService {
             default: return false;
         }
     }
-    private static boolean actionable(AccessibilityNodeInfo n){
-        return n.isEnabled() && n.isVisibleToUser() && !n.isEditable() && !n.isPassword()
-                && !n.isCheckable() && !n.isScrollable();
+    private static boolean marker(AccessibilityNodeInfo n,boolean distinctive) {
+        String t=Rules.clean(n.getText()),d=Rules.clean(n.getContentDescription());
+        return distinctive?Rules.launchCue(t)||Rules.launchCue(d):Rules.adMarker(t)||Rules.adMarker(d);
     }
-    private static final class Hit {
-        final AccessibilityNodeInfo n;
-        final Rect box;
-        final String id,text,desc;
-        final Rules.Kind kind;
-        Hit(AccessibilityNodeInfo n,Rect b,Rules.Kind k){
-            this.n=n; box=b; kind=k; id=n.getViewIdResourceName();
-            text=Rules.clean(n.getText()); desc=Rules.clean(n.getContentDescription());
-        }
-        boolean same(){
-            return n.refresh() && actionable(n) && box.equals(bounds(n))
-                && text.equals(Rules.clean(n.getText())) && desc.equals(Rules.clean(n.getContentDescription()))
-                && Objects.equals(id,n.getViewIdResourceName());
-        }
+    private static boolean landingCue(AccessibilityNodeInfo n,Rect b,int w,int h){
+        if(b.isEmpty() || b.centerX()<w*.20f || b.centerX()>w*.80f || b.bottom<h*.60f)return false;
+        return Rules.landingCue(Rules.clean(n.getText())) || Rules.landingCue(Rules.clean(n.getContentDescription()));
+    }
+    private boolean permitted(Session s,SplashButton hit,int w,int h,AccessibilityNodeInfo badge){
+        if(s.afterSplash && badge==null)return false;
+        boolean cue=badge!=null && (marker(badge,true) || landingCue(badge,bounds(badge),w,h));
+        return hit.allowed(s.pkg,s.activity,s.page,w,h,badge!=null,cue,
+            sensitive(s.pkg),Prefs.isStrongModeEnabled(this));
     }
     private void scan(Session s){
         AccessibilityNodeInfo root=getRootInActiveWindow();
@@ -355,8 +378,10 @@ public class SkipAdService extends AccessibilityService {
         ArrayDeque<AccessibilityNodeInfo> todo=new ArrayDeque<>();
         todo.push(root);
         int visited=0,tabs=0;
-        Hit hit=null;
-        boolean ad=false;
+        SplashButton hit=null;
+        AccessibilityNodeInfo badge=null;
+        boolean inList=false;
+        boolean sensitive=sensitive(s.pkg);
         while(!todo.isEmpty()){
             AccessibilityNodeInfo n=todo.pop();
             if(++visited>MAX_NODES || n.getChildCount()>MAX_NODES-visited-todo.size()){
@@ -366,15 +391,26 @@ public class SkipAdService extends AccessibilityService {
             if(n.isVisibleToUser()){
                 Rect b=bounds(n);
                 if(content(n) || (b.centerY()>h*.78 && (nav(n.getText()) || nav(n.getContentDescription())) && ++tabs>=2)){
-                    finish("已进入内容页","",false);return;
+                    if(n.isEditable() || n.isPassword() || sensitive){finish("已进入内容页","",false);return;}
+                    inList=true;
                 }
-                if(Rules.corner(b,w,h) && !b.isEmpty()){
-                    if(Rules.adMarker(Rules.clean(n.getText())) || Rules.adMarker(Rules.clean(n.getContentDescription())))ad=true;
-                    Rules.Kind kind=Rules.match(n.getText(),n.getContentDescription(),n.getViewIdResourceName(),b,w,h);
-                    if(kind!=null && actionable(n)){
-                        if(hit!=null){finish("多个候选，未操作","",false);return;}
-                        hit=new Hit(n,b,kind);
+                // 落地页提示仅提供环境证据，永远不把这段提示当作点击目标。
+                if(!sensitive && landingCue(n,b,w,h) && (badge==null || !marker(badge,true)))badge=n;
+                if(Rules.corner(b,w,h)){
+                    if(marker(n,false) && (badge==null || marker(n,true)
+                            || (s.pkg+":id/ad_dcloud_main_adtext").equals(n.getViewIdResourceName())))badge=n;
+                    if(!n.isClickable() && Rules.match(n.getText(),n.getContentDescription(),n.getViewIdResourceName(),b,w,h)!=null){
+                        s.sawCandidate=true;
+                        s.reason="跳过文字没有可核验的点击控件";
                     }
+                }
+                SplashButton next=SplashButton.read(n,b,s.pkg,s.window,w,h,sensitive);
+                if(next!=null){
+                    s.sawCandidate=true;
+                    if(hit==null || next.preferredTo(hit))hit=next;
+                    else if(!hit.preferredTo(next)){finish("多个候选，未操作","",false);return;}
+                    // 组合按钮的全部子项已逐一校验，不再作为相互独立的候选。
+                    continue;
                 }
             }
             for(int i=n.getChildCount()-1;i>=0;--i){
@@ -383,45 +419,40 @@ public class SkipAdService extends AccessibilityService {
             }
         }
         if(s.firstNodes<0)s.firstNodes=visited;
-        s.sawLabel|=ad; s.sawCandidate|=hit!=null;
-        if(hit!=null && Rules.allowed(hit.kind,ad,Rules.adId(hit.id),s.page,sensitive(s.pkg),Prefs.isStrongModeEnabled(this))){
-            click(s,root,hit,w,h,ad);
-        }else if(!s.snapshot && ad && Rules.splash(s.page) && !sensitive(s.pkg)
-                && Prefs.saveSnapshots(this) && !Snapshot.isNoisePackage(s.pkg)
-                && !Snapshot.isNoiseActivity(s.activity) && live(s)){
-            s.snapshot=true;
-            Snapshot.capture(this,root,s.pkg,s.activity);
+        s.sawLabel|=badge!=null;
+        if(inList && (hit==null || badge==null || !hit.isSeparateOverlay(s.pkg,s.window,w,h,badge))){
+            finish("已进入内容页","",false);return;
+        }
+        if(hit!=null && permitted(s,hit,w,h,badge)){
+            click(s,root,hit,w,h,badge,inList);
+        }else{
+            if(hit!=null)s.reason="缺少开屏依据或相应模式未开启";
+            if(!s.snapshot && badge!=null && marker(badge,false) && Rules.splash(s.page) && !sensitive
+                    && Prefs.saveSnapshots(this) && !Snapshot.isNoisePackage(s.pkg)
+                    && !Snapshot.isNoiseActivity(s.activity) && live(s)){
+                s.snapshot=true;
+                Snapshot.capture(this,root,s.pkg,s.activity);
+            }
         }
     }
-    private void click(Session s,AccessibilityNodeInfo root,Hit hit,int w,int h,boolean marker){
-        AccessibilityNodeInfo target=hit.n;
-        if(!belongs(target,s.pkg,s.window))return;
-        // 可点击的卡片可能包含子文案和多个操作，不作为纯跳过按钮处理。
-        if(target.getChildCount()!=0)return;
-        if(!target.isClickable()){
-            // 只接受单子节点、大小紧贴按钮、没有其他功能文案的直接容器。
-            AccessibilityNodeInfo p=target.getParent();
-            if(p==null || !p.refresh() || !belongs(p,s.pkg,s.window) || !actionable(p)
-                || !p.isClickable() || p.getChildCount()!=1 || !target.equals(p.getChild(0))
-                || p.getText()!=null || p.getContentDescription()!=null || sensitive(s.pkg))return;
-            Rect b=bounds(p);
-            if(!Rules.corner(b,w,h) || !b.contains(hit.box) || b.width()>hit.box.width()*2
-                    || b.height()>hit.box.height()*2)return;
-            target=p;
+    private void click(Session s,AccessibilityNodeInfo root,SplashButton hit,int w,int h,
+                       AccessibilityNodeInfo badge,boolean inList){
+        if(badge!=null && (!badge.refresh() || !belongs(badge,s.pkg,s.window) || !badge.isVisibleToUser()
+                || (!(Rules.corner(bounds(badge),w,h) && marker(badge,false))
+                    && !landingCue(badge,bounds(badge),w,h))))badge=null;
+        if(!hit.fresh(s.pkg,s.window,w,h,sensitive(s.pkg)) || (inList &&
+            (badge==null || !hit.isSeparateOverlay(s.pkg,s.window,w,h,badge)))){
+            s.reason="点击前控件发生变化";return;
         }
         AccessibilityNodeInfo fresh=getRootInActiveWindow();
-        if(!belongs(fresh,s.pkg,s.window) || !root.equals(fresh) || !target.isClickable() || !live(s)
-                || !Rules.allowed(hit.kind,marker,Rules.adId(hit.id),s.page,sensitive(s.pkg),Prefs.isStrongModeEnabled(this))){
+        if(!belongs(fresh,s.pkg,s.window) || !root.equals(fresh) || !live(s)
+                || !permitted(s,hit,w,h,badge)){
             finish("窗口或设置已变化","",false);return;
         }
-        if(!hit.same() || !belongs(hit.n,s.pkg,s.window) || hit.n.getChildCount()!=0)return;
-        if(target==hit.n){
-            if(!target.isClickable())return;
-        }else if(hit.n.isClickable() || !target.equals(hit.n.getParent()))return;
         // 单次尝试。无论目标是否受理，都没有坐标补点或下一轮连点。
         pause(s.pkg);
-        boolean ok=target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-        String route=hit.kind==Rules.Kind.AD_ID?"广告按钮标识":hit.kind==Rules.Kind.TIMED?"倒计时跳过":"跳过控件";
+        boolean ok=hit.node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        String route=hit.path();
         long elapsed=SystemClock.elapsedRealtime()-s.start;
         finish(ok?"已请求跳过":"按钮未响应",route+" · "+elapsed+" ms",hit.kind==Rules.Kind.AD_ID);
         if(ok){
