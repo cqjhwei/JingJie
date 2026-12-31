@@ -1,13 +1,13 @@
 <p align="center"><img alt="净界" src="art/JingJie-round.svg" width="96" /></p>
 <h1 align="center">净界</h1>
 <p align="center">在本机识别开屏广告的跳过按钮，记录每次开机后无障碍服务的实际状态。</p>
-<p align="center"><a href="https://github.com/cqjhwei/JingJie/releases/latest">下载稳定版 APK</a> · <a href="docs/v6.9.md">6.9 开机自动恢复</a> · <a href="https://github.com/cqjhwei/JingJie/actions">构建记录</a></p>
+<p align="center"><a href="https://github.com/cqjhwei/JingJie/releases/latest">下载稳定版 APK</a> · <a href="docs/v6.10.md">6.10 开屏跳过</a> · <a href="https://github.com/cqjhwei/JingJie/actions">构建记录</a></p>
 
 ## 安装与升级
 
 适用于 Android 8.0 及以上的 arm64-v8a 手机。本机无线调试配对要求 Android 11 或以上及系统支持。应用标识为 `com.az.skipad`，主数据仍使用原来的 `skipad` 偏好文件。
 
-从 6.7 或 6.8 升级时请直接覆盖安装，保留已有数据。如果系统提示签名不一致，停止安装并比较证书。请勿卸载或清空数据。原证书的 SHA-256 指纹为 `8b847e2e861bbedf00b27f3dc49da5c024eafce1c1c6f3bd9c9ef030910ed15c`。
+从 6.7、6.8 或 6.9 升级时请直接覆盖安装，保留已有数据。如果系统提示签名不一致，停止安装并比较证书。请勿卸载或清空数据。原证书的 SHA-256 指纹为 `8b847e2e861bbedf00b27f3dc49da5c024eafce1c1c6f3bd9c9ef030910ed15c`。
 
 [查看 6.9 开机顺序、自动恢复条件与测试范围](docs/v6.9.md)
 
